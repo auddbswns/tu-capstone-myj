@@ -43,6 +43,8 @@ type RealtimeScribeMessage = {
   error?: string;
 };
 
+type LectureStatus = 'RECORDING' | 'PAUSED' | 'COMPLETED';
+
 type LiveChatMessage = {
   id: string;
   role: 'user' | 'assistant';
@@ -70,7 +72,7 @@ type StoredMessage = {
 interface Lecture {
   id: number;
   title: string;
-  status: 'RECORDING' | 'PAUSED' | 'COMPLETED';
+  status: LectureStatus;
   transcript?: string | null;
   createdAt: string;
 }
@@ -153,14 +155,17 @@ function formatNowTime() {
 }
 
 function transcriptToSegments(transcript?: string | null): TranscriptSegment[] {
-  const text = transcript?.trim();
-  if (!text) return [];
+  if (!transcript?.trim()) return [];
 
-  return [{
-    id: 'saved-transcript',
-    time: '저장됨',
-    text,
-  }];
+  return transcript
+    .split(/\n+/)
+    .map((text) => text.trim())
+    .filter(Boolean)
+    .map((text, index) => ({
+      id: `record-${index}`,
+      time: index === 0 ? '저장됨' : '',
+      text,
+    }));
 }
 
 function toLiveChatMessage(message: StoredMessage): LiveChatMessage {
@@ -184,6 +189,7 @@ export default function LiveLectureRoom({ onEnd, resumeId }: LiveLectureRoomProp
   // New state for lecture creation flow
   const [currentLectureId, setCurrentLectureId] = useState<number | null>(resumeId || null);
   const [lectureTitle, setLectureTitle] = useState('');
+  const [lectureStatus, setLectureStatus] = useState<LectureStatus | null>(null);
   const [showCreateModal, setShowCreateModal] = useState(!resumeId);
   const [isCreating, setIsCreating] = useState(false);
   const [chatMessages, setChatMessages] = useState<LiveChatMessage[]>([]);
@@ -219,6 +225,7 @@ export default function LiveLectureRoom({ onEnd, resumeId }: LiveLectureRoomProp
     if (!resumeId) {
       setCurrentLectureId(null);
       setLectureTitle('');
+      setLectureStatus(null);
       setSegments(initialTranscripts);
       setElapsedSeconds(0);
       setShowCreateModal(true);
@@ -240,8 +247,11 @@ export default function LiveLectureRoom({ onEnd, resumeId }: LiveLectureRoomProp
         if (!isCurrentLecture) return;
 
         setLectureTitle(data.title);
+        setLectureStatus(data.status);
+        setCurrentLectureId(data.id);
+        const safeChatHistory = Array.isArray(chatHistory) ? chatHistory : [];
         setSegments(transcriptToSegments(data.transcript));
-        setChatMessages(chatHistory.map(toLiveChatMessage));
+        setChatMessages(safeChatHistory.map(toLiveChatMessage));
       } catch (err) {
         if (!isCurrentLecture) return;
         console.error('Failed to resume lecture', err);
@@ -260,6 +270,7 @@ export default function LiveLectureRoom({ onEnd, resumeId }: LiveLectureRoomProp
 
   const isRecording = connectionState === 'recording';
   const isConnecting = connectionState === 'connecting';
+  const isCompletedLecture = lectureStatus === 'COMPLETED';
   const recordingTime = useMemo(() => formatElapsed(elapsedSeconds), [elapsedSeconds]);
 
   // Create Lecture API Call
@@ -270,11 +281,12 @@ export default function LiveLectureRoom({ onEnd, resumeId }: LiveLectureRoomProp
     setIsCreating(true);
     setError(null);
     try {
-      const data = await apiFetch<{ id: number }>('/api/lectures', {
+      const data = await apiFetch<Lecture>('/api/lectures', {
         method: 'POST',
         body: JSON.stringify({ title: lectureTitle }),
       });
       setCurrentLectureId(data.id);
+      setLectureStatus(data.status);
       setShowCreateModal(false);
       console.log(`[Lecture] Created with ID: ${data.id}`);
     } catch (err) {
@@ -578,8 +590,7 @@ export default function LiveLectureRoom({ onEnd, resumeId }: LiveLectureRoomProp
           // 1. Final transcript aggregation
           const fullTranscript = segments.map(s => s.text).join(' ');
           if (fullTranscript.trim()) {
-            await syncTranscriptToBackend(fullTranscript);
-            // Include in the final record saving request
+            // Include in the final record saving request. Realtime chunks are already appended separately.
             formData.append('transcript', fullTranscript);
           }
 
@@ -609,7 +620,7 @@ export default function LiveLectureRoom({ onEnd, resumeId }: LiveLectureRoomProp
 
 
   const start = useCallback(async () => {
-    if (connectionState !== 'standby' || !currentLectureId) return;
+    if (connectionState !== 'standby' || !currentLectureId || isCompletedLecture) return;
 
     setError(null);
     setConnectionState('connecting');
@@ -739,9 +750,13 @@ export default function LiveLectureRoom({ onEnd, resumeId }: LiveLectureRoomProp
       setConnectionState('standby');
       setError(err instanceof Error ? err.message : 'Failed to start');
     }
-  }, [cleanupAudio, connectionState, currentLectureId]);
+  }, [cleanupAudio, connectionState, currentLectureId, isCompletedLecture]);
 
-  const clearTranscript = () => { setSegments([]); setError(null); };
+  const clearTranscript = () => {
+    if (isCompletedLecture) return;
+    setSegments([]);
+    setError(null);
+  };
 
   useEffect(() => {
     if (!isRecording) return;
@@ -871,7 +886,7 @@ export default function LiveLectureRoom({ onEnd, resumeId }: LiveLectureRoomProp
                   <span key={i} className={isRecording ? 'edupulse-gemini-bar w-1 rounded-full bg-[#ba1a1a]' : 'w-1 rounded-full bg-[#75777d]'} style={{ height: `${h}%`, animationDelay: `${-0.4 + i * 0.1}s` }} />
                 ))}
               </div>
-              <span className={`text-xs font-black uppercase tracking-[0.18em] ${isRecording ? 'text-[#ba1a1a]' : 'text-[#75777d]'}`}>{isRecording ? 'Recording' : isConnecting ? 'Connecting' : 'Standby'}</span>
+              <span className={`text-xs font-black uppercase tracking-[0.18em] ${isRecording ? 'text-[#ba1a1a]' : 'text-[#75777d]'}`}>{isCompletedLecture ? 'Completed' : isRecording ? 'Recording' : isConnecting ? 'Connecting' : 'Standby'}</span>
               <span className="ml-2 text-sm font-bold text-[#45474c]">{recordingTime}</span>
             </div>
           </div>
@@ -882,12 +897,12 @@ export default function LiveLectureRoom({ onEnd, resumeId }: LiveLectureRoomProp
             <div className="flex items-center justify-between border-b border-[#e0e3e5]/70 bg-white/90 px-8 py-5">
               <div className="flex items-center gap-3">
                 <StickyNote className="h-6 w-6 text-[#091426]" />
-                <h3 className="text-lg font-black text-[#091426]">실시간 전사</h3>
+                <h3 className="text-lg font-black text-[#091426]">{isCompletedLecture ? '녹음된 전사' : '실시간 전사'}</h3>
               </div>
               <div className="flex items-center gap-2 text-[#45474c]">
                 <button className="rounded-xl p-2 transition hover:bg-[#eceef0]"><Search className="h-5 w-5" /></button>
                 <button className="rounded-xl p-2 transition hover:bg-[#eceef0]"><Download className="h-5 w-5" /></button>
-                <button onClick={clearTranscript} className="rounded-xl p-2 transition hover:bg-[#eceef0]"><Trash2 className="h-5 w-5" /></button>
+                {!isCompletedLecture && <button onClick={clearTranscript} className="rounded-xl p-2 transition hover:bg-[#eceef0]"><Trash2 className="h-5 w-5" /></button>}
               </div>
             </div>
 
@@ -895,7 +910,7 @@ export default function LiveLectureRoom({ onEnd, resumeId }: LiveLectureRoomProp
               {segments.length === 0 && !partialTranscript && (
                 <div className="flex h-full min-h-[260px] flex-col items-center justify-center rounded-3xl border border-dashed border-[#c5c6cd] bg-[#f7f9fb] px-8 text-center">
                   <Mic className="mb-4 h-10 w-10 text-[#75777d]" />
-                  <p className="text-lg font-black text-[#091426]">강의를 시작하면 전사가 표시됩니다.</p>
+                  <p className="text-lg font-black text-[#091426]">{isCompletedLecture ? '저장된 전사가 없습니다' : '강의를 시작하면 전사가 표시됩니다'}</p>
                 </div>
               )}
               {segments.map((item) => (
@@ -904,16 +919,18 @@ export default function LiveLectureRoom({ onEnd, resumeId }: LiveLectureRoomProp
                   <p className="max-w-5xl text-[18px] leading-[1.75] text-[#191c1e] lg:text-[19px]">{item.text}</p>
                 </div>
               ))}
-              <div className="relative py-4">
-                <div className="absolute bottom-0 left-[-10px] top-0 w-1 rounded-full bg-[#006b5f]" />
-                <div className="flex gap-8">
-                  <div className="w-14 shrink-0 pt-1.5"><span className="text-xs font-black tracking-wider text-[#006b5f]">LIVE</span></div>
-                  <p className="text-[19px] italic leading-[1.75] text-[#191c1e]/80">
-                    {partialTranscript || (isRecording ? '말씀하시면 표시됩니다.' : '마이크 대기 중...')}
-                    <span className="ml-1 inline-block h-[1.1em] w-[3px] animate-pulse bg-[#006b5f] align-middle" />
-                  </p>
+              {!isCompletedLecture && (
+                <div className="relative py-4">
+                  <div className="absolute bottom-0 left-[-10px] top-0 w-1 rounded-full bg-[#006b5f]" />
+                  <div className="flex gap-8">
+                    <div className="w-14 shrink-0 pt-1.5"><span className="text-xs font-black tracking-wider text-[#006b5f]">LIVE</span></div>
+                    <p className="text-[19px] italic leading-[1.75] text-[#191c1e]/80">
+                      {partialTranscript || (isRecording ? '말씀하시면 표시됩니다.' : '마이크 대기 중...')}
+                      <span className="ml-1 inline-block h-[1.1em] w-[3px] animate-pulse bg-[#006b5f] align-middle" />
+                    </p>
+                  </div>
                 </div>
-              </div>
+              )}
             </div>
           </article>
 
@@ -998,13 +1015,15 @@ export default function LiveLectureRoom({ onEnd, resumeId }: LiveLectureRoomProp
           </aside>
         </div>
 
-        <div className="absolute bottom-6 left-1/2 z-30 flex -translate-x-1/2 items-center gap-4 rounded-full border border-white/10 bg-slate-950/90 px-6 py-2 shadow-2xl backdrop-blur-2xl">
-          <button onClick={handleEnd} className="flex h-10 w-10 items-center justify-center rounded-full bg-[#ba1a1a] text-white transition hover:bg-[#a01515]"><PhoneOff className="h-5 w-5" /></button>
-          <button onClick={handlePause} disabled={!isRecording} className="flex h-10 w-10 items-center justify-center rounded-full text-slate-300 transition hover:bg-white/10 disabled:opacity-40"><PauseCircle className="h-6 w-6" /></button>
-          <button onClick={isRecording ? handlePause : start} disabled={isConnecting || !currentLectureId} className="flex h-10 w-10 items-center justify-center rounded-full text-slate-300 transition hover:bg-white/10 disabled:opacity-40">
-            {isRecording ? <MicOff className="h-6 w-6" /> : <Play className="h-6 w-6" />}
-          </button>
-        </div>
+        {!isCompletedLecture && (
+          <div className="absolute bottom-6 left-1/2 z-30 flex -translate-x-1/2 items-center gap-4 rounded-full border border-white/10 bg-slate-950/90 px-6 py-2 shadow-2xl backdrop-blur-2xl">
+            <button onClick={handleEnd} className="flex h-10 w-10 items-center justify-center rounded-full bg-[#ba1a1a] text-white transition hover:bg-[#a01515]"><PhoneOff className="h-5 w-5" /></button>
+            <button onClick={handlePause} disabled={!isRecording} className="flex h-10 w-10 items-center justify-center rounded-full text-slate-300 transition hover:bg-white/10 disabled:opacity-40"><PauseCircle className="h-6 w-6" /></button>
+            <button onClick={isRecording ? handlePause : start} disabled={isConnecting || !currentLectureId} className="flex h-10 w-10 items-center justify-center rounded-full text-slate-300 transition hover:bg-white/10 disabled:opacity-40">
+              {isRecording ? <MicOff className="h-6 w-6" /> : <Play className="h-6 w-6" />}
+            </button>
+          </div>
+        )}
       </main>
     </section>
   );
