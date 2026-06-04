@@ -60,10 +60,18 @@ type LiveChatStreamPayload = {
   message?: string;
 };
 
+type StoredMessage = {
+  id: number;
+  content: string;
+  isAgent: boolean;
+  createdAt?: string;
+};
+
 interface Lecture {
   id: number;
   title: string;
   status: 'RECORDING' | 'PAUSED' | 'COMPLETED';
+  transcript?: string | null;
   createdAt: string;
 }
 
@@ -129,12 +137,39 @@ function formatElapsed(totalSeconds: number) {
   return `${minutes}:${seconds}`;
 }
 
-function formatNowTime() {
+function formatChatTime(value?: string) {
+  const date = value ? new Date(value) : new Date();
+  const safeDate = Number.isNaN(date.getTime()) ? new Date() : date;
+
   return new Intl.DateTimeFormat('ko-KR', {
     hour: '2-digit',
     minute: '2-digit',
     hour12: false,
-  }).format(new Date());
+  }).format(safeDate);
+}
+
+function formatNowTime() {
+  return formatChatTime();
+}
+
+function transcriptToSegments(transcript?: string | null): TranscriptSegment[] {
+  const text = transcript?.trim();
+  if (!text) return [];
+
+  return [{
+    id: 'saved-transcript',
+    time: '저장됨',
+    text,
+  }];
+}
+
+function toLiveChatMessage(message: StoredMessage): LiveChatMessage {
+  return {
+    id: `chat-${message.id}`,
+    role: message.isAgent ? 'assistant' : 'user',
+    content: message.content,
+    createdAt: formatChatTime(message.createdAt),
+  };
 }
 
 export default function LiveLectureRoom({ onEnd, resumeId }: LiveLectureRoomProps) {
@@ -156,31 +191,6 @@ export default function LiveLectureRoom({ onEnd, resumeId }: LiveLectureRoomProp
   const [chatError, setChatError] = useState<string | null>(null);
   const [isChatPending, setIsChatPending] = useState(false);
 
-  // Fetch lecture if resuming
-  useEffect(() => {
-    if (resumeId) {
-      const fetchLecture = async () => {
-        try {
-          const data = await apiFetch<Lecture>(`/api/lectures/${resumeId}`);
-          setLectureTitle(data.title);
-          
-          // Fetch existing messages to populate segments
-          const messages = await apiFetch<any[]>(`/api/v1/messages/${resumeId}`);
-          const fetchedSegments = messages.map((m, idx) => ({
-            id: m.id?.toString() || idx.toString(),
-            time: formatElapsed(m.timestamp || 0),
-            text: m.content || m.message || ''
-          }));
-          setSegments(fetchedSegments);
-        } catch (err) {
-          console.error('Failed to resume lecture', err);
-          setError('강의 정보를 불러오지 못했습니다.');
-        }
-      };
-      fetchLecture();
-    }
-  }, [resumeId]);
-
   const wsRef = useRef<WebSocket | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
@@ -191,6 +201,62 @@ export default function LiveLectureRoom({ onEnd, resumeId }: LiveLectureRoomProp
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const streamAbortRef = useRef<AbortController | null>(null);
+
+  // Fetch lecture and lecture-scoped chat history when switching sessions.
+  useEffect(() => {
+    streamAbortRef.current?.abort();
+    streamAbortRef.current = null;
+
+    // Lecture switches must clear stale in-memory chat before loading the target lecture.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setChatMessages([]);
+    setChatInput('');
+    setChatError(null);
+    setIsChatPending(false);
+    setPartialTranscript('');
+    setError(null);
+
+    if (!resumeId) {
+      setCurrentLectureId(null);
+      setLectureTitle('');
+      setSegments(initialTranscripts);
+      setElapsedSeconds(0);
+      setShowCreateModal(true);
+      return;
+    }
+
+    setCurrentLectureId(resumeId);
+    setShowCreateModal(false);
+
+    let isCurrentLecture = true;
+
+    const fetchLecture = async () => {
+      try {
+        const [data, chatHistory] = await Promise.all([
+          apiFetch<Lecture>(`/api/lectures/${resumeId}`),
+          apiFetch<StoredMessage[]>(`/api/v1/messages/${resumeId}`),
+        ]);
+
+        if (!isCurrentLecture) return;
+
+        setLectureTitle(data.title);
+        setSegments(transcriptToSegments(data.transcript));
+        setChatMessages(chatHistory.map(toLiveChatMessage));
+      } catch (err) {
+        if (!isCurrentLecture) return;
+        console.error('Failed to resume lecture', err);
+        setError('강의 정보를 불러오지 못했습니다.');
+      }
+    };
+
+    fetchLecture();
+
+    return () => {
+      isCurrentLecture = false;
+      streamAbortRef.current?.abort();
+      streamAbortRef.current = null;
+    };
+  }, [resumeId]);
 
   const isRecording = connectionState === 'recording';
   const isConnecting = connectionState === 'connecting';
@@ -232,6 +298,18 @@ export default function LiveLectureRoom({ onEnd, resumeId }: LiveLectureRoomProp
     }
   };
 
+  const saveChatMessage = async (lectureId: number, content: string, isAgent: boolean) => {
+    if (!content.trim()) return;
+
+    await apiFetch(`/api/v1/messages/${lectureId}`, {
+      method: 'POST',
+      body: JSON.stringify({
+        content,
+        isAgent,
+      }),
+    });
+  };
+
   const buildTranscriptContext = useCallback(() => {
     const recentSegments = segments.slice(-TRANSCRIPT_CONTEXT_SEGMENT_LIMIT);
     const committed = recentSegments.map((segment) => `[${segment.time}] ${segment.text}`);
@@ -248,7 +326,8 @@ export default function LiveLectureRoom({ onEnd, resumeId }: LiveLectureRoomProp
     event?.preventDefault();
 
     const question = chatInput.trim();
-    if (!question || isChatPending) return;
+    const lectureId = currentLectureId;
+    if (!question || isChatPending || !lectureId) return;
 
     streamAbortRef.current?.abort();
     const abortController = new AbortController();
@@ -278,7 +357,10 @@ export default function LiveLectureRoom({ onEnd, resumeId }: LiveLectureRoomProp
     setChatError(null);
     setIsChatPending(true);
 
+    let assistantContent = '';
+
     const appendAssistantDelta = (delta: string) => {
+      assistantContent += delta;
       setChatMessages((prev) => prev.map((message) => (
         message.id === assistantId
           ? { ...message, content: `${message.content}${delta}` }
@@ -287,6 +369,10 @@ export default function LiveLectureRoom({ onEnd, resumeId }: LiveLectureRoomProp
     };
 
     const updateAssistantMeta = (payload: LiveChatStreamPayload) => {
+      if (payload.answer !== undefined) {
+        assistantContent = payload.answer;
+      }
+
       setChatMessages((prev) => prev.map((message) => (
         message.id === assistantId
           ? {
@@ -365,6 +451,17 @@ export default function LiveLectureRoom({ onEnd, resumeId }: LiveLectureRoomProp
       if (buffer.trim()) {
         processSseBlock(buffer);
       }
+
+      const saveResults = await Promise.allSettled([
+        saveChatMessage(lectureId, userMessage.content, false),
+        saveChatMessage(lectureId, assistantContent, true),
+      ]);
+
+      const failedSave = saveResults.find((result) => result.status === 'rejected');
+      if (failedSave) {
+        console.error('Failed to save chat history', failedSave);
+        setChatError('AI 답변은 완료됐지만 채팅 기록 저장에 실패했습니다.');
+      }
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') {
         return;
@@ -382,7 +479,7 @@ export default function LiveLectureRoom({ onEnd, resumeId }: LiveLectureRoomProp
       }
       setIsChatPending(false);
     }
-  }, [buildTranscriptContext, chatInput, chatMessages, isChatPending]);
+  }, [buildTranscriptContext, chatInput, chatMessages, currentLectureId, isChatPending]);
 
   const cleanupAudio = useCallback(() => {
     streamAbortRef.current?.abort();
@@ -481,7 +578,6 @@ export default function LiveLectureRoom({ onEnd, resumeId }: LiveLectureRoomProp
           // 1. Final transcript aggregation
           const fullTranscript = segments.map(s => s.text).join(' ');
           if (fullTranscript.trim()) {
-            // Also sync to messages table for LangGraph context
             await syncTranscriptToBackend(fullTranscript);
             // Include in the final record saving request
             formData.append('transcript', fullTranscript);

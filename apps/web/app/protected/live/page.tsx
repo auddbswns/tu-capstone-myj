@@ -11,6 +11,7 @@ function LiveLectureContent() {
 
   return (
     <LiveLectureRoom 
+      key={resumeId ?? 'new'}
       onEnd={() => router.push('/protected')} 
       resumeId={resumeId ? parseInt(resumeId) : undefined} 
     />
