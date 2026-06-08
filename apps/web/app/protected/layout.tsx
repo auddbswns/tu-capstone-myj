@@ -66,20 +66,29 @@ export default function ProtectedLayout({
     }
   };
 
-  const fetchLectures = async () => {
-
-    try {
-      const data = await apiFetch<Lecture[]>('/api/lectures');
-      setLectures(data);
-    } catch (err) {
-      console.error('Failed to fetch lectures', err);
-    } finally {
-      setLoading(false);
-    }
-  };
-
   useEffect(() => {
-    fetchLectures();
+    let isMounted = true;
+
+    const loadLectures = async () => {
+      try {
+        const data = await apiFetch<Lecture[]>('/api/lectures');
+        if (isMounted) {
+          setLectures(data);
+        }
+      } catch (err) {
+        console.error('Failed to fetch lectures', err);
+      } finally {
+        if (isMounted) {
+          setLoading(false);
+        }
+      }
+    };
+
+    void loadLectures();
+
+    return () => {
+      isMounted = false;
+    };
   }, [pathname]); // Refresh when navigating
 
   const groupedLectures = useMemo(() => {
@@ -111,12 +120,7 @@ export default function ProtectedLayout({
   }, [lectures]);
 
   const handleLectureClick = (lecture: Lecture) => {
-    if (lecture.status === 'PAUSED' || lecture.status === 'RECORDING') {
-      router.push(`/protected/live?resumeId=${lecture.id}`);
-    } else {
-      // Logic for viewing completed lecture (TBD)
-      console.log('View completed lecture', lecture.id);
-    }
+    router.push(`/protected/live?resumeId=${lecture.id}`);
   };
 
   return (
@@ -183,14 +187,15 @@ export default function ProtectedLayout({
                       <h4 className="px-2 text-xs font-bold text-gray-400 mb-2">오늘</h4>
                       <div className="space-y-0.5">
                         {groupedLectures.today.map(lecture => (
-                          <div 
-                            key={lecture.id} 
+                          <button
+                            key={lecture.id}
+                            type="button"
                             onClick={() => handleLectureClick(lecture)}
-                            className="group flex items-center justify-between px-2 py-2 text-[14px] font-medium text-gray-700 hover:text-gray-900 cursor-pointer rounded-lg hover:bg-gray-50 transition-colors"
+                            className="group flex w-full items-center justify-between rounded-lg px-2 py-2 text-left text-[14px] font-medium text-gray-700 transition-colors hover:bg-gray-50 hover:text-gray-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#006b5f]"
                           >
                             <span className="truncate flex-1">{lecture.title}</span>
-                            {lecture.status === 'PAUSED' && <PlayCircle className="h-4 w-4 text-[#006b5f] opacity-0 group-hover:opacity-100 transition-opacity" />}
-                          </div>
+                            {(lecture.status === 'PAUSED' || lecture.status === 'COMPLETED') && <PlayCircle className="h-4 w-4 text-[#006b5f] opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100" />}
+                          </button>
                         ))}
                       </div>
                     </div>
@@ -201,14 +206,15 @@ export default function ProtectedLayout({
                       <h4 className="px-2 text-xs font-bold text-gray-400 mb-2">어제</h4>
                       <div className="space-y-0.5">
                         {groupedLectures.yesterday.map(lecture => (
-                          <div 
-                            key={lecture.id} 
+                          <button
+                            key={lecture.id}
+                            type="button"
                             onClick={() => handleLectureClick(lecture)}
-                            className="group flex items-center justify-between px-2 py-2 text-[14px] font-medium text-gray-700 hover:text-gray-900 cursor-pointer rounded-lg hover:bg-gray-50 transition-colors"
+                            className="group flex w-full items-center justify-between rounded-lg px-2 py-2 text-left text-[14px] font-medium text-gray-700 transition-colors hover:bg-gray-50 hover:text-gray-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#006b5f]"
                           >
                             <span className="truncate flex-1">{lecture.title}</span>
-                            {lecture.status === 'PAUSED' && <PlayCircle className="h-4 w-4 text-[#006b5f] opacity-0 group-hover:opacity-100 transition-opacity" />}
-                          </div>
+                            {(lecture.status === 'PAUSED' || lecture.status === 'COMPLETED') && <PlayCircle className="h-4 w-4 text-[#006b5f] opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100" />}
+                          </button>
                         ))}
                       </div>
                     </div>
@@ -219,14 +225,15 @@ export default function ProtectedLayout({
                       <h4 className="px-2 text-xs font-bold text-gray-400 mb-2">지난 7일</h4>
                       <div className="space-y-0.5">
                         {groupedLectures.last7Days.map(lecture => (
-                          <div 
-                            key={lecture.id} 
+                          <button
+                            key={lecture.id}
+                            type="button"
                             onClick={() => handleLectureClick(lecture)}
-                            className="group flex items-center justify-between px-2 py-2 text-[14px] font-medium text-gray-700 hover:text-gray-900 cursor-pointer rounded-lg hover:bg-gray-50 transition-colors"
+                            className="group flex w-full items-center justify-between rounded-lg px-2 py-2 text-left text-[14px] font-medium text-gray-700 transition-colors hover:bg-gray-50 hover:text-gray-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#006b5f]"
                           >
                             <span className="truncate flex-1">{lecture.title}</span>
-                            {lecture.status === 'PAUSED' && <PlayCircle className="h-4 w-4 text-[#006b5f] opacity-0 group-hover:opacity-100 transition-opacity" />}
-                          </div>
+                            {(lecture.status === 'PAUSED' || lecture.status === 'COMPLETED') && <PlayCircle className="h-4 w-4 text-[#006b5f] opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100" />}
+                          </button>
                         ))}
                       </div>
                     </div>
@@ -237,14 +244,15 @@ export default function ProtectedLayout({
                       <h4 className="px-2 text-xs font-bold text-gray-400 mb-2">이전</h4>
                       <div className="space-y-0.5">
                         {groupedLectures.older.map(lecture => (
-                          <div 
-                            key={lecture.id} 
+                          <button
+                            key={lecture.id}
+                            type="button"
                             onClick={() => handleLectureClick(lecture)}
-                            className="group flex items-center justify-between px-2 py-2 text-[14px] font-medium text-gray-700 hover:text-gray-900 cursor-pointer rounded-lg hover:bg-gray-50 transition-colors"
+                            className="group flex w-full items-center justify-between rounded-lg px-2 py-2 text-left text-[14px] font-medium text-gray-700 transition-colors hover:bg-gray-50 hover:text-gray-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#006b5f]"
                           >
                             <span className="truncate flex-1">{lecture.title}</span>
-                            {lecture.status === 'PAUSED' && <PlayCircle className="h-4 w-4 text-[#006b5f] opacity-0 group-hover:opacity-100 transition-opacity" />}
-                          </div>
+                            {(lecture.status === 'PAUSED' || lecture.status === 'COMPLETED') && <PlayCircle className="h-4 w-4 text-[#006b5f] opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100" />}
+                          </button>
                         ))}
                       </div>
                     </div>

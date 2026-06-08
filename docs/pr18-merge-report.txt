@@ -1,0 +1,102 @@
+PR #18 Merge Report
+===================
+
+Summary
+-------
+PR #18, "feat: add streaming live llm chat", was merged into main after resolving conflicts with the changes already merged from PR #17.
+The final merged commit on main is:
+
+2da7911 Merge remote-tracking branch 'origin/feature/live-llm-chat'
+
+
+Problems Found
+--------------
+1. Merge conflicts with PR #17
+
+PR #17 had already added lecture creation, recording persistence, MinIO/S3 storage, and local recording recovery.
+PR #18 was based on an older version of the live lecture screen and Docker/backend configuration, so conflicts occurred in:
+
+- apps/orchestrator/src/main/java/com/tucapstone/backend/config/SecurityConfig.java
+- apps/orchestrator/src/main/resources/application.yaml
+- apps/web/components/LiveLectureRoom.tsx
+- apps/web/lib/endpoints.ts
+- infra/compose.yaml
+
+The merge was resolved by preserving the PR #17 recording flow and adding the PR #18 live LLM chat functionality on top.
+
+
+2. Frontend live lecture screen issues
+
+apps/web/components/LiveLectureRoom.tsx had several Korean UI strings that were already mojibake in the local file.
+One of those strings also broke JSX markup, which could prevent the live lecture screen from compiling or rendering correctly.
+
+The affected UI text around lecture creation, recovery, and transcript placeholders was normalized while adding the live chat panel.
+
+
+3. Live chat streaming lifecycle issues
+
+The PR #18 live chat frontend opened an SSE fetch stream but did not cancel the previous stream when a new question was submitted or when the component cleaned up.
+That could leave an in-flight streaming request running after navigation or repeated submissions.
+
+The frontend was updated to use AbortController for stream cancellation.
+
+The SSE parser was also made CRLF-aware so it can split both LF and CRLF event blocks:
+
+- LF: \n\n
+- CRLF: \r\n\r\n
+
+
+4. Backend and agent-worker stability issues
+
+The agent-worker used httpx.AsyncClient(timeout=None) for OpenRouter streaming.
+That disables all timeout protection, including connection and write waits.
+
+It was changed to use explicit timeouts:
+
+- connect timeout: 5 seconds
+- write timeout: 5 seconds
+- pool timeout: 5 seconds
+- read timeout: unlimited for streaming
+
+The Spring LiveChatService was also cleaned up:
+
+- use HttpStatus constants instead of HttpStatusCode.valueOf(...)
+- distinguish missing grounding from invalid grounding
+- remove unreachable ResponseStatusException catch in the streaming path
+
+
+5. Environment and secret handling
+
+Live chat requires:
+
+- LIVE_CHAT_WORKER_SECRET
+- OPENROUTER_API_KEY
+- OPENROUTER_MODEL
+
+Docker Compose and application.yaml were updated to pass the required configuration.
+
+The actual OpenRouter API key was added only to the local ignored infra/.env file.
+It was not committed, and it must not be included in any PR or pushed commit.
+
+
+Validation
+----------
+The following checks were performed after resolving the merge:
+
+- python -m py_compile apps/agent-worker/server.py
+- docker compose --project-directory infra --profile full config --quiet
+- docker compose --project-directory infra --profile full run --rm --no-deps orchestrator sh -lc "chmod +x ./gradlew && GRADLE_USER_HOME=/tmp/gradle-home ./gradlew --project-cache-dir /tmp/gradle-project-cache compileJava"
+- docker compose --project-directory infra --profile full up -d --force-recreate
+- GET http://localhost:3000/protected/live returned 200
+- GET http://localhost:8080/api/auth/me returned 401 before login, which is expected
+- GET http://localhost:8765/health returned 200
+- OpenRouter agent-worker chat smoke test returned 200 after adding the API key to local infra/.env
+
+
+Remaining Known Issue
+---------------------
+The web TypeScript check still reports an existing issue unrelated to the PR #18 merge:
+
+apps/web/app/protected/layout.tsx reports that property "picture" does not exist on type "User".
+
+This appears to be a pre-existing type definition mismatch and was not caused by the live chat merge.
